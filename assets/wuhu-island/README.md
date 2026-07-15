@@ -33,7 +33,9 @@ a complete scene by itself. It loads `WS2_common_island`, `WS2_common_vr`, and
 `WS2_common_sea`; hides the same three LOD nodes as noclip; and instantiates the
 three tree models, windmills, and fountain from `WS2_omk_island_tag.pmp`. Run
 `node tools/extract_wuhu_placements.mjs` after re-extracting the archives to
-regenerate the web placement data.
+regenerate the web placement data. Run
+`python tools/extract_wuhu_vertex_colors.py` to restore the original BRRES
+vertex colors that the intermediate OBJ format cannot carry.
 
 ## Provenance
 

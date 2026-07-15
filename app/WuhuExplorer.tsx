@@ -39,6 +39,8 @@ type Placement = {
   matrix: number[];
 };
 
+type VertexColorMap = Record<string, number[]>;
+
 const MODEL_FILES = {
   terrain: "models/wuhu-island.glb",
   sea: "models/wuhu-sea.glb",
@@ -316,11 +318,10 @@ export default function WuhuExplorer() {
         replacement.name = material.name;
       } else if (kind === "terrain" && material.name === "mt_toudai") {
         if (sourceMap) sourceMap.colorSpace = THREE.SRGBColorSpace;
-        replacement = new THREE.MeshStandardMaterial({
-          color: 0xe8dfcf,
+        replacement = new THREE.MeshBasicMaterial({
+          color: 0xffffff,
           map: sourceMap,
-          roughness: 0.86,
-          metalness: 0,
+          vertexColors: true,
           side: THREE.DoubleSide,
         });
         replacement.name = material.name;
@@ -383,12 +384,15 @@ export default function WuhuExplorer() {
     const loadScene = async () => {
       try {
         const entries = Object.entries(MODEL_FILES) as [keyof typeof MODEL_FILES, string][];
-        const [loadedModels, placementResponse] = await Promise.all([
+        const [loadedModels, placementResponse, vertexColorResponse] = await Promise.all([
           Promise.all(entries.map(async ([key, path]) => [key, (await loader.loadAsync(assetUrl(path))).scene] as const)),
           fetch(assetUrl("models/wuhu-placements.json")),
+          fetch(assetUrl("models/wuhu-vertex-colors.json")),
         ]);
         if (!placementResponse.ok) throw new Error(`Placement request failed: ${placementResponse.status}`);
+        if (!vertexColorResponse.ok) throw new Error(`Vertex-color request failed: ${vertexColorResponse.status}`);
         const placements = await placementResponse.json() as Placement[];
+        const vertexColors = await vertexColorResponse.json() as VertexColorMap;
         if (disposed) return;
 
         const models = Object.fromEntries(loadedModels) as Record<keyof typeof MODEL_FILES, THREE.Group>;
@@ -397,6 +401,14 @@ export default function WuhuExplorer() {
 
         terrain.traverse((child) => {
           if (HIDDEN_LOD_MESHES.has(child.name)) child.visible = false;
+          if (!(child instanceof THREE.Mesh) || !vertexColors[child.name]) return;
+          const geometry = child.geometry.toNonIndexed();
+          const colors = vertexColors[child.name];
+          if (geometry.getAttribute("position").count !== colors.length / 3) {
+            throw new Error(`Vertex-color count mismatch for ${child.name}`);
+          }
+          geometry.setAttribute("color", new THREE.Uint8BufferAttribute(colors, 3, true));
+          child.geometry = geometry;
         });
         prepareMaterials(terrain, "terrain");
         prepareMaterials(models.sea, "sea");
