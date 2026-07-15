@@ -271,8 +271,9 @@ export default function WuhuExplorer() {
     };
 
     const loader = new GLTFLoader();
+    const modelUrl = new URL("models/wuhu-island.glb", document.baseURI).href;
     loader.load(
-      "/models/wuhu-island.glb",
+      modelUrl,
       (gltf) => {
         island = gltf.scene;
         island.scale.setScalar(0.01);
