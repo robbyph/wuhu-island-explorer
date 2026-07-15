@@ -49,6 +49,7 @@ next-env.d.ts
 /assets/wuhu-island/converted/
 /assets/wuhu-island/archives/
 /assets/wuhu-island/extracted/
+/assets/wuhu-island/scene-exports/
 /.dev-server*.log
 /.dev-server.pid
 /.design-server.pid

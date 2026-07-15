@@ -32,6 +32,31 @@ type Landmark = {
   position: [number, number, number];
 };
 
+type PlacementType = "tree1" | "tree2" | "tree3" | "windmill" | "fountain";
+
+type Placement = {
+  type: PlacementType;
+  matrix: number[];
+};
+
+const MODEL_FILES = {
+  terrain: "models/wuhu-island.glb",
+  sea: "models/wuhu-sea.glb",
+  sky: "models/wuhu-sky.glb",
+  tree1: "models/wuhu-tree1.glb",
+  tree2: "models/wuhu-tree2.glb",
+  tree3: "models/wuhu-tree3.glb",
+  windmill: "models/wuhu-windmill.glb",
+  fountain: "models/wuhu-fountain.glb",
+} as const;
+
+const HIDDEN_LOD_MESHES = new Set([
+  "polygon162", "polygon163", "polygon164", "polygon165", "polygon166",
+  "polygon167", "polygon168", "polygon169", "polygon170", "polygon171",
+  "polygon172", "polygon173", "polygon228", "polygon246", "polygon257",
+  "polygon262", "polygon270", "polygon280", "polygon281", "polygon288",
+]);
+
 const MODE_DATA = {
   walk: {
     label: "Walk",
@@ -191,46 +216,6 @@ export default function WuhuExplorer() {
     sun.position.set(-150, 240, 90);
     scene.add(sun);
 
-    const sky = new THREE.Mesh(
-      new THREE.SphereGeometry(1450, 32, 16),
-      new THREE.ShaderMaterial({
-        side: THREE.BackSide,
-        depthWrite: false,
-        uniforms: {
-          topColor: { value: new THREE.Color(0x5db7db) },
-          bottomColor: { value: new THREE.Color(0xe9f1d2) },
-          offset: { value: 120 },
-          exponent: { value: 0.72 },
-        },
-        vertexShader: `varying vec3 vWorldPosition; void main(){ vec4 worldPosition = modelMatrix * vec4(position, 1.0); vWorldPosition = worldPosition.xyz; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
-        fragmentShader: `uniform vec3 topColor; uniform vec3 bottomColor; uniform float offset; uniform float exponent; varying vec3 vWorldPosition; void main(){ float h = normalize(vWorldPosition + vec3(0.0, offset, 0.0)).y; gl_FragColor = vec4(mix(bottomColor, topColor, max(pow(max(h, 0.0), exponent), 0.0)), 1.0); }`,
-      }),
-    );
-    scene.add(sky);
-
-    const oceanMaterial = new THREE.MeshPhysicalMaterial({
-      color: 0x087f9b,
-      roughness: 0.22,
-      metalness: 0.04,
-      transmission: 0.05,
-      transparent: true,
-      opacity: 0.82,
-      side: THREE.DoubleSide,
-    });
-    const ocean = new THREE.Mesh(new THREE.PlaneGeometry(2800, 2800, 1, 1), oceanMaterial);
-    ocean.rotation.x = -Math.PI / 2;
-    ocean.position.y = -0.12;
-    scene.add(ocean);
-
-    const oceanGrid = new THREE.GridHelper(2600, 150, 0x7ed4dc, 0x3a9aae);
-    oceanGrid.position.y = -0.05;
-    const gridMaterials = Array.isArray(oceanGrid.material) ? oceanGrid.material : [oceanGrid.material];
-    gridMaterials.forEach((material) => {
-      material.transparent = true;
-      material.opacity = 0.13;
-    });
-    scene.add(oceanGrid);
-
     const velocity = new THREE.Vector3();
     const desiredVelocity = new THREE.Vector3();
     const forward = new THREE.Vector3();
@@ -239,12 +224,13 @@ export default function WuhuExplorer() {
     const raycaster = new THREE.Raycaster();
     const down = new THREE.Vector3(0, -1, 0);
     const modelMeshes: THREE.Mesh[] = [];
-    let island: THREE.Group | null = null;
+    const animatedSeaTextures = new Set<THREE.Texture>();
     let animationFrame = 0;
     let lastTime = performance.now();
     let telemetryTimer = 0;
     let groundTimer = 0;
     let currentGroundY = 0;
+    let disposed = false;
 
     const castGround = (x: number, z: number) => {
       if (!modelMeshes.length) return null;
@@ -270,43 +256,124 @@ export default function WuhuExplorer() {
       placeAt([0, 24, 24]);
     };
 
-    const loader = new GLTFLoader();
-    const modelUrl = new URL("models/wuhu-island.glb", document.baseURI).href;
-    loader.load(
-      modelUrl,
-      (gltf) => {
-        island = gltf.scene;
-        island.scale.setScalar(0.01);
-        island.updateMatrixWorld(true);
-        const bounds = new THREE.Box3().setFromObject(island);
-        const center = bounds.getCenter(new THREE.Vector3());
-        island.position.set(-center.x, 0, -center.z);
-        island.traverse((child) => {
-          if (!(child instanceof THREE.Mesh)) return;
-          child.frustumCulled = true;
-          modelMeshes.push(child);
-          const materials = Array.isArray(child.material) ? child.material : [child.material];
-          materials.forEach((material) => {
-            if ("map" in material && material.map instanceof THREE.Texture) {
-              material.map.colorSpace = THREE.SRGBColorSpace;
-              material.map.anisotropy = renderer.capabilities.getMaxAnisotropy();
+    const loadingManager = new THREE.LoadingManager();
+    loadingManager.onProgress = (_url, loaded, total) => {
+      if (!disposed) setLoadingProgress(Math.min(94, Math.round((loaded / Math.max(total, 1)) * 94)));
+    };
+    const loader = new GLTFLoader(loadingManager);
+    const assetUrl = (path: string) => new URL(path, document.baseURI).href;
+
+    const prepareMaterials = (
+      root: THREE.Object3D,
+      kind: "terrain" | "sea" | "sky" | "foliage" | "object",
+    ) => {
+      root.traverse((child) => {
+        if (!(child instanceof THREE.Mesh)) return;
+        child.frustumCulled = true;
+        const materials = Array.isArray(child.material) ? child.material : [child.material];
+        materials.forEach((material) => {
+          material.side = THREE.DoubleSide;
+          if (kind === "sky") {
+            material.depthWrite = false;
+            if ("fog" in material) material.fog = false;
+          }
+          if (kind === "foliage") {
+            material.transparent = true;
+            material.alphaTest = 0.28;
+            material.depthWrite = true;
+          }
+          if (kind === "sea" && material.transparent) material.depthWrite = false;
+          if ("map" in material && material.map instanceof THREE.Texture) {
+            material.map.colorSpace = THREE.SRGBColorSpace;
+            material.map.anisotropy = renderer.capabilities.getMaxAnisotropy();
+            if (kind === "sea") {
+              material.map.wrapS = THREE.RepeatWrapping;
+              material.map.wrapT = THREE.RepeatWrapping;
+              animatedSeaTextures.add(material.map);
             }
-          });
+          }
+          material.needsUpdate = true;
         });
-        scene.add(island);
-        island.updateMatrixWorld(true);
+      });
+    };
+
+    const addInstances = (world: THREE.Group, template: THREE.Object3D, placements: Placement[]) => {
+      if (!placements.length) return;
+      template.updateMatrixWorld(true);
+      const placementMatrix = new THREE.Matrix4();
+      const instanceMatrix = new THREE.Matrix4();
+      template.traverse((child) => {
+        if (!(child instanceof THREE.Mesh)) return;
+        const instances = new THREE.InstancedMesh(child.geometry, child.material, placements.length);
+        placements.forEach((placement, index) => {
+          placementMatrix.fromArray(placement.matrix);
+          instanceMatrix.multiplyMatrices(placementMatrix, child.matrixWorld);
+          instances.setMatrixAt(index, instanceMatrix);
+        });
+        instances.instanceMatrix.needsUpdate = true;
+        instances.name = `${placements[0].type}-${child.name}`;
+        world.add(instances);
+      });
+    };
+
+    const loadScene = async () => {
+      try {
+        const entries = Object.entries(MODEL_FILES) as [keyof typeof MODEL_FILES, string][];
+        const [loadedModels, placementResponse] = await Promise.all([
+          Promise.all(entries.map(async ([key, path]) => [key, (await loader.loadAsync(assetUrl(path))).scene] as const)),
+          fetch(assetUrl("models/wuhu-placements.json")),
+        ]);
+        if (!placementResponse.ok) throw new Error(`Placement request failed: ${placementResponse.status}`);
+        const placements = await placementResponse.json() as Placement[];
+        if (disposed) return;
+
+        const models = Object.fromEntries(loadedModels) as Record<keyof typeof MODEL_FILES, THREE.Group>;
+        const world = new THREE.Group();
+        const terrain = models.terrain;
+
+        terrain.traverse((child) => {
+          if (HIDDEN_LOD_MESHES.has(child.name)) child.visible = false;
+        });
+        prepareMaterials(terrain, "terrain");
+        prepareMaterials(models.sea, "sea");
+        prepareMaterials(models.sky, "sky");
+        prepareMaterials(models.tree1, "foliage");
+        prepareMaterials(models.tree2, "foliage");
+        prepareMaterials(models.tree3, "foliage");
+        prepareMaterials(models.windmill, "object");
+        prepareMaterials(models.fountain, "object");
+
+        world.add(terrain, models.sea, models.sky);
+        const byType = new Map<PlacementType, Placement[]>();
+        placements.forEach((placement) => {
+          const group = byType.get(placement.type) ?? [];
+          group.push(placement);
+          byType.set(placement.type, group);
+        });
+        byType.forEach((group, type) => {
+          addInstances(world, models[type], group);
+        });
+
+        scene.add(world);
+        world.scale.setScalar(0.01);
+        world.updateMatrixWorld(true);
+        const center = new THREE.Box3().setFromObject(terrain).getCenter(new THREE.Vector3());
+        world.position.set(-center.x, 0, -center.z);
+        world.updateMatrixWorld(true);
+
+        terrain.traverse((child) => {
+          if (child instanceof THREE.Mesh && child.visible) modelMeshes.push(child);
+        });
         currentGroundY = castGround(0, 24) ?? 4;
         camera.position.set(0, currentGroundY + MODE_DATA.walk.eyeHeight, 24);
         setLoadingProgress(100);
         setModelReady(true);
-      },
-      (event) => {
-        if (event.total) setLoadingProgress(Math.round((event.loaded / event.total) * 100));
-      },
-      () => {
-        setLoadError("The island model could not be loaded. Refresh to try again.");
-      },
-    );
+      } catch (error) {
+        console.error(error);
+        if (!disposed) setLoadError("The corrected island scene could not be loaded. Refresh to try again.");
+      }
+    };
+    void loadScene();
 
     const resize = () => {
       const { clientWidth, clientHeight } = shell;
@@ -426,8 +493,10 @@ export default function WuhuExplorer() {
       nextPosition.x = clamp(nextPosition.x, -boundary, boundary);
       nextPosition.z = clamp(nextPosition.z, -boundary, boundary);
       camera.position.copy(nextPosition);
-      oceanMaterial.opacity = 0.79 + Math.sin(now * 0.00055) * 0.035;
-      oceanGrid.rotation.y = Math.sin(now * 0.00008) * 0.025;
+      animatedSeaTextures.forEach((texture, index) => {
+        texture.offset.x = now * 0.000002 * (index % 2 ? -1 : 1);
+        texture.offset.y = now * 0.0000014;
+      });
 
       telemetryTimer += dt;
       if (telemetryTimer > 0.12) {
@@ -445,6 +514,7 @@ export default function WuhuExplorer() {
     animationFrame = requestAnimationFrame(animate);
 
     return () => {
+      disposed = true;
       cancelAnimationFrame(animationFrame);
       observer.disconnect();
       window.removeEventListener("keydown", onKeyDown);

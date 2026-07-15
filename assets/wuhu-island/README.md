@@ -28,6 +28,13 @@ Object placement, lighting, and scene animation resources are under
 `extracted/Common`. Collision meshes (`.kcl`) are next to the main model under
 `extracted/Stage/Static/Island`.
 
+The browser scene follows noclip's assembly rather than treating the terrain as
+a complete scene by itself. It loads `WS2_common_island`, `WS2_common_vr`, and
+`WS2_common_sea`; hides the same three LOD nodes as noclip; and instantiates the
+three tree models, windmills, and fountain from `WS2_omk_island_tag.pmp`. Run
+`node tools/extract_wuhu_placements.mjs` after re-extracting the archives to
+regenerate the web placement data.
+
 ## Provenance
 
 - noclip.website source commit: `12eb0f97a5008b1cc903f48090d720eea88e7745`
