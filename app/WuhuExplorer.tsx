@@ -225,6 +225,7 @@ export default function WuhuExplorer() {
     const down = new THREE.Vector3(0, -1, 0);
     const modelMeshes: THREE.Mesh[] = [];
     const animatedSeaTextures = new Set<THREE.Texture>();
+    const materialReplacements = new Map<THREE.Material, THREE.Material>();
     let animationFrame = 0;
     let lastTime = performance.now();
     let telemetryTimer = 0;
@@ -263,6 +264,72 @@ export default function WuhuExplorer() {
     const loader = new GLTFLoader(loadingManager);
     const assetUrl = (path: string) => new URL(path, document.baseURI).href;
 
+    const colorMapFor = (material: THREE.Material) =>
+      "map" in material && material.map instanceof THREE.Texture ? material.map : null;
+
+    const replacementMaterial = (
+      material: THREE.Material,
+      kind: "terrain" | "sea" | "sky" | "foliage" | "object",
+    ) => {
+      const existing = materialReplacements.get(material);
+      if (existing) return existing;
+
+      const sourceMap = colorMapFor(material);
+      let replacement = material;
+
+      if (kind === "sea" && material.name.startsWith("mt_za_water")) {
+        if (sourceMap) {
+          sourceMap.colorSpace = THREE.NoColorSpace;
+          sourceMap.wrapS = THREE.RepeatWrapping;
+          sourceMap.wrapT = THREE.RepeatWrapping;
+          sourceMap.anisotropy = renderer.capabilities.getMaxAnisotropy();
+          animatedSeaTextures.add(sourceMap);
+        }
+        replacement = new THREE.MeshPhysicalMaterial({
+          color: 0x168eaa,
+          bumpMap: sourceMap,
+          bumpScale: 0.22,
+          roughness: 0.28,
+          metalness: 0.03,
+          clearcoat: 0.3,
+          clearcoatRoughness: 0.34,
+          side: THREE.DoubleSide,
+        });
+        replacement.name = material.name;
+      } else if (kind === "sea") {
+        if (sourceMap) {
+          sourceMap.colorSpace = THREE.NoColorSpace;
+          sourceMap.wrapS = THREE.RepeatWrapping;
+          sourceMap.wrapT = THREE.RepeatWrapping;
+          sourceMap.anisotropy = renderer.capabilities.getMaxAnisotropy();
+          animatedSeaTextures.add(sourceMap);
+        }
+        const isFlowingWater = material.name.includes("nagare");
+        replacement = new THREE.MeshBasicMaterial({
+          color: isFlowingWater ? 0x91dfeb : 0xc6f0f4,
+          alphaMap: sourceMap,
+          opacity: isFlowingWater ? 0.68 : 0.48,
+          transparent: true,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+        });
+        replacement.name = material.name;
+      } else if (kind === "terrain" && material.name === "mt_toudai") {
+        if (sourceMap) sourceMap.colorSpace = THREE.SRGBColorSpace;
+        replacement = new THREE.MeshStandardMaterial({
+          color: 0xe8dfcf,
+          map: sourceMap,
+          roughness: 0.86,
+          metalness: 0,
+          side: THREE.DoubleSide,
+        });
+        replacement.name = material.name;
+      }
+
+      materialReplacements.set(material, replacement);
+      return replacement;
+    };
+
     const prepareMaterials = (
       root: THREE.Object3D,
       kind: "terrain" | "sea" | "sky" | "foliage" | "object",
@@ -270,7 +337,10 @@ export default function WuhuExplorer() {
       root.traverse((child) => {
         if (!(child instanceof THREE.Mesh)) return;
         child.frustumCulled = true;
-        const materials = Array.isArray(child.material) ? child.material : [child.material];
+        const usesMaterialArray = Array.isArray(child.material);
+        const sourceMaterials = usesMaterialArray ? child.material : [child.material];
+        const materials = sourceMaterials.map((material) => replacementMaterial(material, kind));
+        child.material = usesMaterialArray ? materials : materials[0];
         materials.forEach((material) => {
           material.side = THREE.DoubleSide;
           if (kind === "sky") {
@@ -282,15 +352,9 @@ export default function WuhuExplorer() {
             material.alphaTest = 0.28;
             material.depthWrite = true;
           }
-          if (kind === "sea" && material.transparent) material.depthWrite = false;
           if ("map" in material && material.map instanceof THREE.Texture) {
             material.map.colorSpace = THREE.SRGBColorSpace;
             material.map.anisotropy = renderer.capabilities.getMaxAnisotropy();
-            if (kind === "sea") {
-              material.map.wrapS = THREE.RepeatWrapping;
-              material.map.wrapT = THREE.RepeatWrapping;
-              animatedSeaTextures.add(material.map);
-            }
           }
           material.needsUpdate = true;
         });
